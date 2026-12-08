@@ -10,5 +10,6 @@ public class IntegerDemo {
         int i02 = 10;
         //只要有几个基本类型就按照基本类型来比较
         System.out.println(i == i02);
+        System.out.println(System.getProperty("java.class.path"));
     }
 }
