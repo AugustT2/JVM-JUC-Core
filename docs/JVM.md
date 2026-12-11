@@ -256,6 +256,8 @@
 
 引用队列（ReferenceQueue）中存储的是**被垃圾回收的引用对象本身**（即Reference对象），而不是被引用的实际对象。具体来说：
 
+GC 发现对象不可达后，先把引用Reference挂到 JVM 内部的 Pending 链表，再由 ReferenceHandler 线程异步取出、头插进你指定的 ReferenceQueue 并唤醒等待线程。这个说清楚一点
+
 ### 引用队列中存储的内容
 
 1. **引用对象**：SoftReference、WeakReference、PhantomReference或FinalReference的实例
