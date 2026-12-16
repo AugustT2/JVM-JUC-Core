@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JVM 类加载与卸载全过程可视化</title>
+    <style>
+        :root {
+            --primary: #4e73df;
+            --success: #1cc88a;
+            --info: #36b9cc;
+            --warning: #f6c23e;
+            --danger: #e74a3b;
+            --dark: #1a1a2e;
+            --card-bg: rgba(255, 255, 255, 0.05);
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+            min-height: 100vh;
+            color: #fff;
+            overflow-x: hidden;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 40px 20px;
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 50px;
+        }
+
+        h1 {
+            font-size: 2.5rem;
+            margin-bottom: 15px;
+            background: linear-gradient(90deg, #00d4ff, #7b2cbf);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .subtitle {
+            color: #8892b0;
+            font-size: 1.1rem;
+        }
+
+        /* 流程概览图 */
+        .process-overview {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 60px;
+            position: relative;
+            padding: 20px 0;
+        }
+
+        .process-overview::before {
+            content: '';
+            position: absolute;
+            top: 50%;
+            left: 0;
+            right: 0;
+            height: 4px;
+            background: rgba(255, 255, 255, 0.1);
+            z-index: 1;
+        }
+
+        .step-node {
+            width: 120px;
+            height: 120px;
+            background: var(--dark);
+            border: 3px solid #36b9cc;
+            border-radius: 50%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 2;
+            cursor: pointer;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            position: relative;
+            box-shadow: 0 0 20px rgba(54, 185, 204, 0.2);
+        }
+
+        .step-node:hover {
+            transform: scale(1.1);
+            border-color: #fff;
+            box-shadow: 0 0 30px rgba(54, 185, 204, 0.5);
+        }
+
+        .step-node.active {
+            background: linear-gradient(135deg, #36b9cc, #4e73df);
+            border-color: #fff;
+            box-shadow: 0 0 40px rgba(78, 115, 223, 0.6);
+        }
+
+        .step-node.unloading {
+            border-color: var(--danger);
+        }
+        .step-node.unloading.active {
+            background: linear-gradient(135deg, #e74a3b, #851d14);
+        }
+
+        .step-name {
+            font-weight: bold;
+            font-size: 1rem;
+            margin-top: 5px;
+        }
+
+        .step-phase {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            opacity: 0.8;
+        }
+
+        /* 详情展示区域 */
+        .detail-card {
+            background: var(--card-bg);
+            border-radius: 20px;
+            padding: 30px;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            min-height: 600px;
+            animation: slideUp 0.5s ease-out;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .main-display {
+            display: grid;
+            grid-template-columns: 350px 1fr;
+            gap: 30px;
+        }
+
+        /* 内存布局样式 */
+        .memory-container {
+            background: rgba(0, 0, 0, 0.3);
+            border-radius: 15px;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .memory-area {
+            border: 2px solid rgba(255, 255, 255, 0.1);
+            border-radius: 10px;
+            padding: 15px;
+            position: relative;
+            transition: all 0.3s ease;
+        }
+
+        .memory-area h3 {
+            font-size: 0.9rem;
+            margin-bottom: 10px;
+            color: #8892b0;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        .area-disk { border-color: #6c757d; background: rgba(108, 117, 125, 0.05); }
+        .area-method { border-color: #36b9cc; background: rgba(54, 185, 204, 0.05); }
+        .area-heap { border-color: #4e73df; background: rgba(78, 115, 223, 0.05); }
+
+        .memory-area.highlight {
+            border-color: #fff;
+            box-shadow: 0 0 15px currentColor;
+            background: rgba(255, 255, 255, 0.1);
+        }
+
+        .data-item {
+            font-size: 0.8rem;
+            padding: 5px 10px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 4px;
+            margin-bottom: 5px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            animation: fadeIn 0.3s ease;
+        }
+
+        .data-item.new {
+            background: var(--success);
+            color: #000;
+            font-weight: bold;
+        }
+
+        .arrow-flow {
+            position: absolute;
+            font-size: 20px;
+            color: var(--info);
+            z-index: 10;
+            pointer-events: none;
+            opacity: 0;
+        }
+
+        @keyframes flowDown {
+            0% { transform: translateY(-20px); opacity: 0; }
+            50% { opacity: 1; }
+            100% { transform: translateY(20px); opacity: 0; }
+        }
+
+        .visual-side {
+            background: rgba(0, 0, 0, 0.2);
+            border-radius: 15px;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 300px;
+            position: relative;
+        }
+
+        .info-side h2 {
+            font-size: 1.8rem;
+            margin-bottom: 20px;
+            color: #36b9cc;
+        }
+
+        .info-side p {
+            line-height: 1.6;
+            color: #ccd6f6;
+            margin-bottom: 20px;
+        }
+
+        .feature-list {
+            list-style: none;
+        }
+
+        .feature-item {
+            display: flex;
+            align-items: center;
+            margin-bottom: 12px;
+            padding: 10px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 8px;
+        }
+
+        .feature-item i {
+            margin-right: 15px;
+            color: var(--success);
+        }
+
+        /* 动画元素 */
+        .class-box {
+            width: 150px;
+            height: 180px;
+            border: 2px solid #fff;
+            border-radius: 10px;
+            display: flex;
+            flex-direction: column;
+            padding: 10px;
+            background: rgba(255, 255, 255, 0.1);
+            position: relative;
+        }
+
+        .code-line {
+            height: 10px;
+            background: rgba(255, 255, 255, 0.2);
+            margin-bottom: 8px;
+            border-radius: 5px;
+        }
+
+        .loader-icon {
+            font-size: 3rem;
+            margin-bottom: 20px;
+            animation: bounce 2s infinite;
+        }
+
+        @keyframes bounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-20px); }
+        }
+
+        /* 卸载特定样式 */
+        .gc-animation {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: repeating-linear-gradient(45deg, transparent, transparent 10px, rgba(231, 74, 59, 0.1) 10px, rgba(231, 74, 59, 0.1) 20px);
+            opacity: 0;
+            transition: opacity 1s;
+            pointer-events: none;
+        }
+
+        /* 响应式调整 */
+        @media (max-width: 768px) {
+            .process-overview {
+                flex-direction: column;
+                gap: 20px;
+            }
+            .process-overview::before {
+                display: none;
+            }
+            .detail-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>JVM 类加载与卸载全过程可视化</h1>
+            <p class="subtitle">深度理解 Java 类在虚拟机中的生命周期</p>
+        </header>
+
+        <div class="process-overview" id="processNav">
+            <div class="step-node active" onclick="showStep(0)">
+                <span class="step-phase">Phase 1</span>
+                <span class="step-name">加载</span>
+            </div>
+            <div class="step-node" onclick="showStep(1)">
+                <span class="step-phase">Phase 2</span>
+                <span class="step-name">验证</span>
+            </div>
+            <div class="step-node" onclick="showStep(2)">
+                <span class="step-phase">Phase 2</span>
+                <span class="step-name">准备</span>
+            </div>
+            <div class="step-node" onclick="showStep(3)">
+                <span class="step-phase">Phase 2</span>
+                <span class="step-name">解析</span>
+            </div>
+            <div class="step-node" onclick="showStep(4)">
+                <span class="step-phase">Phase 3</span>
+                <span class="step-name">初始化</span>
+            </div>
+            <div class="step-node" onclick="showStep(5)">
+                <span class="step-phase">Phase 4</span>
+                <span class="step-name">使用</span>
+            </div>
+            <div class="step-node unloading" onclick="showStep(6)">
+                <span class="step-phase">Phase 5</span>
+                <span class="step-name">卸载</span>
+            </div>
+        </div>
+
+        <div class="detail-card">
+            <div class="main-display">
+                <!-- 内存布局区域 (左侧固定) -->
+                <div class="memory-container">
+                    <div class="memory-area area-disk" id="areaDisk">
+                        <h3>磁盘 (Disk)</h3>
+                        <div id="diskContent">
+                            <div class="data-item">📄 User.class</div>
+                        </div>
+                    </div>
+                    <div style="text-align: center; color: #8892b0;">⬇️ 加载流</div>
+                    <div class="memory-area area-method" id="areaMethod">
+                        <h3>方法区 (Method Area / Metaspace)</h3>
+                        <div id="methodContent">
+                            <!-- 动态内容 -->
+                        </div>
+                    </div>
+                    <div style="text-align: center; color: #8892b0;">↕️ 引用流</div>
+                    <div class="memory-area area-heap" id="areaHeap">
+                        <h3>堆 (Heap)</h3>
+                        <div id="heapContent">
+                            <!-- 动态内容 -->
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 步骤详情区域 (右侧) -->
+                <div id="detailContent">
+                    <!-- 内容由 JS 动态生成 -->
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const steps = [
+            {
+                title: "1. 加载 (Loading)",
+                description: "这是类加载的起点。JVM 就像一个图书管理员，首先要从书架（磁盘）上找到那本叫 `User.class` 的书并搬进阅览室（内存）。",
+                features: [
+                    "通过类的全限定名（如 com.example.User）获取定义此类的二进制字节流。",
+                    "将字节流代表的静态存储结构转化为方法区的运行时数据结构。",
+                    "在内存中（堆）生成一个代表这个类的 java.lang.Class 对象，作为外界访问方法区内类数据的入口。"
+                ],
+                memory: {
+                    disk: ['📄 User.class'],
+                    method: ['<div class="data-item new">✨ User 结构数据 (内部映射)</div>'],
+                    heap: ['<div class="data-item new">✨ java.lang.Class (User)</div>'],
+                    highlight: 'areaDisk'
+                },
+                visual: `
+                    <div style="text-align: center;">
+                        <div class="loader-icon">📂</div>
+                        <p style="color: #8892b0; font-size: 0.9rem;">正在读取二进制流并建立元数据映射...</p>
+                    </div>
+                `
+            },
+            {
+                title: "2.1 验证 (Verification)",
+                description: "安全第一！JVM 在正式使用类之前，必须先检查这本书里有没有“毒”，确保它不会危害虚拟机的运行安全。",
+                features: [
+                    "文件格式验证：检查是否以魔数 0xCAFEBABE 开头。",
+                    "元数据验证：对字节码描述的信息进行语义分析（如：是否有父类、是否继承了 final 类）。",
+                    "字节码验证：最复杂的一步，通过数据流分析确定程序语义是合法、符合逻辑的。",
+                    "符号引用验证：确保后续的解析动作能正常执行。"
+                ],
+                memory: {
+                    disk: ['📄 User.class'],
+                    method: ['<div class="data-item">User 结构数据</div>', '<div class="data-item new">🛡️ 字节码合法性检查通过</div>'],
+                    heap: ['<div class="data-item">java.lang.Class (User)</div>'],
+                    highlight: 'areaMethod'
+                },
+                visual: `<div class="loader-icon">🔍</div>`
+            },
+            {
+                title: "2.2 准备 (Preparation)",
+                description: "为类里的静态变量（static）在方法区预留好位置，并赋予一个“干净”的初始状态。",
+                features: [
+                    "仅对类变量 (static) 分配内存，实例变量（非 static）是在对象实例化时随对象一起分配在堆中。",
+                    "设置默认零值：此阶段 static int count 会被设为 0，而不是你在代码里写的 100。",
+                    "特殊情况：如果是 static final 常量，在此阶段就会直接赋予代码中定义的真实值。"
+                ],
+                memory: {
+                    disk: ['📄 User.class'],
+                    method: [
+                        '<div class="data-item">User 结构数据</div>',
+                        '<div class="data-item new">🔢 static int count = 0 (零值)</div>',
+                        '<div class="data-item new">📜 static final String ID = "U1" (常量直接赋值)</div>'
+                    ],
+                    heap: ['<div class="data-item">java.lang.Class (User)</div>'],
+                    highlight: 'areaMethod'
+                },
+                visual: `<div class="loader-icon">🧱</div>`
+            },
+            {
+                title: "2.3 解析 (Resolution)",
+                description: "这是最难理解的一步。简单来说，就是把“虚名”换成“实址”。在 Class 文件里，一个类引用另一个类时只记了一个名字（符号）；解析就是通过名字找到对方在内存里的物理地址。",
+                features: [
+                    "符号引用 (Symbolic Ref)：就像是用“名字”来找人（如 \"java.lang.String\"）。在编译时，类并不知道对方在哪。",
+                    "直接引用 (Direct Ref)：通过解析，JVM 把名字换成了具体的内存指针、偏移量或句柄。",
+                    "范围：解析动作主要针对类、接口、字段、类方法、接口方法等。",
+                    "连接：这一步真正建立了类与类、类与方法之间的物理连接。"
+                ],
+                memory: {
+                    disk: ['📄 User.class'],
+                    method: [
+                        '<div class="data-item">User 结构数据</div>',
+                        '<div class="data-item">static int count = 0</div>',
+                        '<div class="data-item new">🔗 符号引用 -> 直接引用: 0x7A23BB01</div>'
+                    ],
+                    heap: ['<div class="data-item">java.lang.Class (User)</div>'],
+                    highlight: 'areaMethod'
+                },
+                visual: `<div class="loader-icon">🔗</div>`
+            },
+            {
+                title: "3. 初始化 (Initialization)",
+                description: "终于开始执行你写的 Java 代码了！这一步会运行静态初始化逻辑，给变量赋予你真正设定的值。",
+                features: [
+                    "执行类构造器 <clinit>() 方法的过程（它是编译器收集所有静态赋值动作和静态块合并生成的）。",
+                    "变量赋值：之前的 static int count = 0 终于变成了你在代码中写的 100。",
+                    "线程安全：JVM 会保证一个类的 <clinit>() 在多线程环境下被正确地加锁和同步。",
+                    "继承关系：JVM 保证在子类初始化之前，父类的初始化已经完成。"
+                ],
+                memory: {
+                    disk: ['📄 User.class'],
+                    method: [
+                        '<div class="data-item">User 结构数据</div>',
+                        '<div class="data-item new">🔥 static int count = 100 (执行代码赋值)</div>'
+                    ],
+                    heap: ['<div class="data-item">java.lang.Class (User)</div>'],
+                    highlight: 'areaMethod'
+                },
+                visual: `<div class="loader-icon">🚀</div>`
+            },
+            {
+                title: "4. 使用 (Using)",
+                description: "类已经“满血复活”。你可以 new 对象、调用方法，类成为了 JVM 运行大厦中一块坚实的砖瓦。",
+                features: [
+                    "实例化：new User() 在堆中创建对象，这些对象都指向方法区的同一个类信息。",
+                    "活跃状态：类的信息被频繁读取以支持对象的方法调用和字段访问。",
+                    "反射访问：通过 Class 对象动态获取类的信息。"
+                ],
+                memory: {
+                    disk: ['📄 User.class'],
+                    method: ['<div class="data-item">User 结构数据</div>', '<div class="data-item">static int count = 100</div>'],
+                    heap: [
+                        '<div class="data-item">java.lang.Class (User)</div>',
+                        '<div class="data-item new">🟢 User Instance @Addr1</div>',
+                        '<div class="data-item new">🟢 User Instance @Addr2</div>'
+                    ],
+                    highlight: 'areaHeap'
+                },
+                visual: `<div class="loader-icon">⚙️</div>`
+            },
+            {
+                title: "5. 卸载 (Unloading)",
+                description: "这在 JVM 生命周期中极少发生。只有当一个类彻底没人用了，为了节省空间，JVM 才会把它从内存里“请”出去。",
+                features: [
+                    "硬性条件 1：该类所有的实例都已被回收（堆里没这个类的任何对象）。",
+                    "硬性条件 2：加载该类的 ClassLoader 已被回收（通常只有自定义加载器能被回收）。",
+                    "硬性条件 3：该类对应的 java.lang.Class 对象没在任何地方被引用（无法通过反射访问）。",
+                    "结果：元空间中关于该类的元数据被清理，内存被释放。"
+                ],
+                memory: {
+                    disk: ['📄 User.class'],
+                    method: ['<div class="data-item" style="text-decoration: line-through; opacity: 0.5;">User 结构数据 (已销毁)</div>'],
+                    heap: ['<div class="data-item" style="text-decoration: line-through; opacity: 0.5;">java.lang.Class (已销毁)</div>'],
+                    highlight: 'areaMethod'
+                },
+                visual: `
+                    <div style="text-align: center;">
+                        <div class="loader-icon" style="color: var(--danger);">♻️</div>
+                        <button onclick="triggerGC()" style="margin-top: 20px; padding: 12px 24px; background: var(--danger); border: none; border-radius: 5px; color: white; cursor: pointer; font-weight: bold; box-shadow: 0 4px 15px rgba(231,74,59,0.3);">模拟 GC 卸载 (销毁元数据)</button>
+                    </div>
+                `
+            }
+        ];
+
+        function showStep(index) {
+            // 更新导航按钮状态
+            const nodes = document.querySelectorAll('.step-node');
+            nodes.forEach((node, i) => {
+                if (i === index) node.classList.add('active');
+                else node.classList.remove('active');
+            });
+
+            const step = steps[index];
+            
+            // 更新内存区域内容
+            updateMemoryArea('diskContent', step.memory.disk);
+            updateMemoryArea('methodContent', step.memory.method);
+            updateMemoryArea('heapContent', step.memory.heap);
+
+            // 高亮当前活跃区域
+            document.querySelectorAll('.memory-area').forEach(el => el.classList.remove('highlight'));
+            if (step.memory.highlight) {
+                document.getElementById(step.memory.highlight).classList.add('highlight');
+            }
+
+            // 更新右侧文字详情
+            const detailContent = document.getElementById('detailContent');
+            detailContent.innerHTML = `
+                <div style="animation: slideUp 0.5s ease;">
+                    <h2 style="color: #36b9cc; font-size: 2rem; margin-bottom: 20px;">${step.title}</h2>
+                    <p style="font-size: 1.1rem; margin-bottom: 30px; color: #ccd6f6;">${step.description}</p>
+                    <div class="feature-list" style="margin-bottom: 40px;">
+                        ${step.features.map(f => `
+                            <div class="feature-item">
+                                <i style="color: var(--success); margin-right: 15px;">✔</i>
+                                <span>${f}</span>
+                            </div>
+                        `).join('')}
+                    </div>
+                    <div class="visual-side" style="background: rgba(0,0,0,0.4); padding: 40px; border-radius: 15px; border: 1px solid rgba(255,255,255,0.1);">
+                        ${step.visual}
+                    </div>
+                </div>
+            `;
+        }
+
+        function updateMemoryArea(containerId, items) {
+            const container = document.getElementById(containerId);
+            if (!items || items.length === 0) {
+                container.innerHTML = '<div style="color: #444; font-size: 0.8rem; font-style: italic;">(空)</div>';
+                return;
+            }
+            container.innerHTML = items.map(item => {
+                if (item.startsWith('<')) return item;
+                return `<div class="data-item">${item}</div>`;
+            }).join('');
+        }
+
+        function triggerGC() {
+            const areas = ['methodContent', 'heapContent'];
+            areas.forEach(id => {
+                const el = document.getElementById(id);
+                el.style.transition = 'all 1s ease';
+                el.style.opacity = '0';
+                el.style.transform = 'scale(0.9)';
+            });
+
+            setTimeout(() => {
+                alert("GC 成功: \n1. 堆中实例与 Class 对象已被清除 \n2. 元空间(方法区)类信息已被卸载");
+                areas.forEach(id => {
+                    const el = document.getElementById(id);
+                    el.innerHTML = '<div style="color: var(--danger); font-size: 0.8rem;">[已被回收]</div>';
+                    el.style.opacity = '1';
+                    el.style.transform = 'scale(1)';
+                });
+            }, 1000);
+        }
+
+        // 初始显示第一步
+        showStep(0);
+    </script>
+</body>
+</html>
