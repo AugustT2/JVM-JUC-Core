@@ -1,0 +1,1526 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>类的加载与卸载过程 — JVM 交互式可视化</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --bg-card: #161b22;
+    --bg-panel: #1c2333;
+    --border: #2d3748;
+    --text: #e6edf3;
+    --text-dim: #8b949e;
+    --accent: #6c5ce7;
+    --cyan: #00cec9;
+    --blue: #38bdf8;
+    --green: #22c55e;
+    --yellow: #facc15;
+    --orange: #fb923c;
+    --red: #f87171;
+    --pink: #f472b6;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    line-height: 1.6;
+  }
+
+  /* Header */
+  .header {
+    text-align: center;
+    padding: 28px 20px 18px;
+    background: linear-gradient(135deg, #161b2e 0%, #0d1117 100%);
+    border-bottom: 1px solid var(--border);
+  }
+  .header h1 {
+    font-size: 2rem;
+    background: linear-gradient(135deg, var(--blue), var(--cyan), var(--accent));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+    margin-bottom: 8px;
+  }
+  .header p { color: var(--text-dim); font-size: 0.96rem; }
+
+  /* Tabs */
+  .nav-tabs {
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 14px 20px;
+    background: var(--bg-card);
+    border-bottom: 1px solid var(--border);
+  }
+  .nav-tab {
+    padding: 9px 18px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: 0.9rem;
+    font-weight: 600;
+    transition: all 0.2s ease;
+  }
+  .nav-tab:hover {
+    color: var(--text);
+    border-color: var(--blue);
+    transform: translateY(-1px);
+  }
+  .nav-tab.active {
+    background: linear-gradient(135deg, var(--accent), #4f46e5);
+    color: #fff;
+    border-color: transparent;
+    box-shadow: 0 4px 16px rgba(108, 92, 231, 0.4);
+  }
+
+  .container {
+    max-width: 1380px;
+    margin: 0 auto;
+    padding: 22px 20px 56px;
+  }
+
+  .tab-section { display: none; animation: fadeIn 0.3s ease; }
+  .tab-section.active { display: block; }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Common cards & buttons */
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px;
+    min-width: 0;
+  }
+  code {
+    font-family: 'Cascadia Code', 'Fira Code', Consolas, monospace;
+    font-size: 0.85em;
+    background: rgba(56, 189, 248, 0.1);
+    color: var(--blue);
+    padding: 1px 6px;
+    border-radius: 5px;
+    overflow-wrap: anywhere;
+  }
+  .section-title {
+    font-size: 1.15rem;
+    font-weight: 700;
+    margin-bottom: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .badge {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 700;
+  }
+  .badge-blue { background: rgba(56,189,248,0.16); color: var(--blue); border: 1px solid rgba(56,189,248,0.35); }
+  .badge-cyan { background: rgba(0,206,201,0.16); color: var(--cyan); border: 1px solid rgba(0,206,201,0.35); }
+  .badge-orange { background: rgba(251,146,60,0.16); color: var(--orange); border: 1px solid rgba(251,146,60,0.35); }
+  .badge-green { background: rgba(34,197,94,0.16); color: var(--green); border: 1px solid rgba(34,197,94,0.35); }
+  .badge-red { background: rgba(248,113,113,0.16); color: var(--red); border: 1px solid rgba(248,113,113,0.35); }
+
+  .btn {
+    padding: 8px 16px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    font-size: 0.88rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    color: #fff;
+    background: var(--accent);
+  }
+  .btn:hover:not(:disabled) { filter: brightness(1.12); transform: translateY(-1px); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-secondary { background: var(--bg-panel); border-color: var(--border); color: var(--text); }
+  .btn-cyan { background: #0d9488; }
+  .btn-orange { background: #d97706; }
+  .btn-red { background: #dc2626; }
+  .btn-green { background: #16a34a; }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 18px;
+  }
+
+  /* ==================== TAB 1: LIFECYCLE ==================== */
+  .pipeline {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 8px;
+    margin-bottom: 20px;
+  }
+  .stage-box {
+    background: var(--bg-panel);
+    border: 2px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 8px;
+    text-align: center;
+    cursor: pointer;
+    position: relative;
+    transition: all 0.25s;
+  }
+  .stage-box:hover { border-color: var(--blue); }
+  .stage-box .stage-num {
+    font-size: 0.72rem;
+    color: var(--text-dim);
+    margin-bottom: 2px;
+  }
+  .stage-box .stage-name {
+    font-size: 0.98rem;
+    font-weight: 700;
+  }
+  .stage-box .stage-en {
+    font-size: 0.72rem;
+    color: var(--text-dim);
+  }
+  .stage-box .stage-tag {
+    margin-top: 6px;
+    font-size: 0.68rem;
+    padding: 1px 6px;
+    border-radius: 4px;
+    display: inline-block;
+    background: rgba(255,255,255,0.06);
+    color: var(--text-dim);
+  }
+  .stage-box.done {
+    border-color: rgba(34, 197, 94, 0.55);
+    background: rgba(34, 197, 94, 0.08);
+  }
+  .stage-box.active {
+    border-color: var(--cyan);
+    background: rgba(0, 206, 201, 0.14);
+    box-shadow: 0 0 18px rgba(0, 206, 201, 0.28);
+    transform: translateY(-2px);
+  }
+  .stage-box.unloading.active {
+    border-color: var(--red);
+    background: rgba(248, 113, 113, 0.14);
+    box-shadow: 0 0 18px rgba(248, 113, 113, 0.28);
+  }
+
+  .linking-group {
+    display: flex;
+    justify-content: center;
+    margin-bottom: 10px;
+    font-size: 0.8rem;
+    color: var(--text-dim);
+    gap: 18px;
+    flex-wrap: wrap;
+  }
+
+  .lifecycle-grid {
+    display: grid;
+    grid-template-columns: 1.05fr 1.25fr;
+    gap: 18px;
+  }
+
+  .code-box {
+    background: #0b0f16;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-family: 'Cascadia Code', 'Fira Code', Consolas, monospace;
+    font-size: 0.84rem;
+    line-height: 1.65;
+    overflow-x: auto;
+    margin-top: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .code-line {
+    padding: 1px 6px;
+    border-radius: 4px;
+    display: block;
+    white-space: pre;
+    transition: background 0.25s;
+  }
+  .code-line.hl {
+    background: rgba(0, 206, 201, 0.2);
+    border-left: 3px solid var(--cyan);
+  }
+  .kw { color: #c084fc; }
+  .tp { color: #38bdf8; }
+  .num { color: #fb923c; }
+  .str { color: #4ade80; }
+  .cm { color: #64748b; }
+
+  .detail-list {
+    margin-top: 10px;
+    padding-left: 18px;
+    color: #cbd5e1;
+    font-size: 0.92rem;
+  }
+  .detail-list li { margin-bottom: 6px; }
+  .detail-list strong { color: var(--cyan); }
+
+  /* JVM Memory Diagram */
+  .mem-stage {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .mem-zone {
+    background: #0f1520;
+    border: 1.5px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    min-height: 156px;
+    transition: all 0.3s;
+  }
+  .mem-zone.glow {
+    border-color: var(--cyan);
+    box-shadow: 0 0 15px rgba(0, 206, 201, 0.2);
+  }
+  .mem-zone.warn {
+    border-color: var(--red);
+    box-shadow: 0 0 15px rgba(248, 113, 113, 0.22);
+  }
+  .mem-zone h4 {
+    font-size: 0.86rem;
+    color: var(--blue);
+    margin-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .mem-item {
+    background: var(--bg-panel);
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 0.8rem;
+    margin-bottom: 6px;
+    animation: popIn 0.3s ease;
+  }
+  .mem-item.highlight {
+    border-color: var(--yellow);
+    background: rgba(250, 204, 21, 0.1);
+  }
+  .mem-item.gc-out {
+    border-color: var(--red);
+    background: rgba(248, 113, 113, 0.12);
+    text-decoration: line-through;
+    opacity: 0.7;
+  }
+  .mem-empty {
+    color: var(--text-dim);
+    font-size: 0.8rem;
+    font-style: italic;
+    padding: 14px 4px;
+  }
+  @keyframes popIn {
+    from { opacity: 0; transform: scale(0.95); }
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  /* ==================== TAB 2: PARENT DELEGATION ==================== */
+  .delegation-layout {
+    display: grid;
+    grid-template-columns: 1.15fr 0.95fr;
+    gap: 18px;
+  }
+  .loader-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 0;
+  }
+  .loader-node {
+    width: 92%;
+    max-width: 500px;
+    background: var(--bg-panel);
+    border: 2px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 16px;
+    transition: all 0.3s;
+    position: relative;
+  }
+  .loader-node.checking {
+    border-color: var(--yellow);
+    background: rgba(250, 204, 21, 0.1);
+    box-shadow: 0 0 18px rgba(250, 204, 21, 0.25);
+  }
+  .loader-node.found {
+    border-color: var(--green);
+    background: rgba(34, 197, 94, 0.14);
+    box-shadow: 0 0 20px rgba(34, 197, 94, 0.3);
+  }
+  .loader-node.miss {
+    border-color: var(--orange);
+    opacity: 0.85;
+  }
+  .loader-node.blocked {
+    border-color: var(--red);
+    background: rgba(248, 113, 113, 0.14);
+  }
+  .loader-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-weight: 700;
+    font-size: 0.95rem;
+  }
+  .loader-scope {
+    font-size: 0.8rem;
+    color: var(--text-dim);
+    margin-top: 3px;
+  }
+  .loader-status {
+    font-size: 0.78rem;
+    margin-top: 6px;
+    font-weight: 600;
+    min-height: 1.2em;
+  }
+  .arrow-connector {
+    color: var(--text-dim);
+    font-size: 0.82rem;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .log-panel {
+    background: #0b0f16;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    height: 300px;
+    overflow-y: auto;
+    font-family: Consolas, monospace;
+    font-size: 0.82rem;
+    line-height: 1.7;
+  }
+  .log-entry { margin-bottom: 4px; }
+  .log-up { color: var(--yellow); }
+  .log-down { color: var(--blue); }
+  .log-ok { color: var(--green); font-weight: 700; }
+  .log-err { color: var(--red); font-weight: 700; }
+
+  /* ==================== TAB 3: INITIALIZATION TRIGGERS ==================== */
+  .scenario-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .scenario-card {
+    background: var(--bg-panel);
+    border: 1.5px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+  .scenario-card:hover { border-color: var(--blue); transform: translateY(-2px); }
+  .scenario-card.active {
+    border-color: var(--cyan);
+    background: rgba(0, 206, 201, 0.1);
+  }
+  .scenario-card h4 { font-size: 0.95rem; margin-bottom: 6px; }
+  .scenario-card code {
+    display: block;
+    background: #0b0f16;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-size: 0.78rem;
+    color: var(--blue);
+    margin-top: 6px;
+  }
+  .trace-result {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+
+  /* ==================== TAB 4: CLASS UNLOADING ==================== */
+  .unload-layout {
+    display: grid;
+    grid-template-columns: 1.25fr 0.95fr;
+    gap: 18px;
+  }
+  .gc-svg-wrap {
+    background: #0b0f16;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+  }
+  .cond-item {
+    background: var(--bg-panel);
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    transition: all 0.25s;
+  }
+  .cond-item.satisfied {
+    border-color: rgba(34, 197, 94, 0.6);
+    background: rgba(34, 197, 94, 0.08);
+  }
+  .cond-item.blocked {
+    border-color: rgba(248, 113, 113, 0.6);
+    background: rgba(248, 113, 113, 0.08);
+  }
+  .toggle-btn {
+    padding: 6px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-card);
+    color: var(--text);
+    cursor: pointer;
+    font-size: 0.82rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .toggle-btn:hover { border-color: var(--cyan); }
+  .meter-bar {
+    height: 16px;
+    background: #0b0f16;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+    margin-top: 8px;
+  }
+  .meter-fill {
+    height: 100%;
+    transition: width 0.5s ease, background 0.3s;
+    background: linear-gradient(90deg, var(--blue), var(--orange));
+  }
+
+  /* ==================== TAB 5: CHEAT SHEET ==================== */
+  .cards-2col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+  }
+  table.clean-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.88rem;
+    margin-top: 8px;
+  }
+  table.clean-table th, table.clean-table td {
+    border-bottom: 1px solid var(--border);
+    padding: 10px 10px;
+    text-align: left;
+    vertical-align: top;
+    line-height: 1.55;
+  }
+  table.clean-table th:first-child, table.clean-table td:first-child {
+    width: 24%;
+    font-weight: 600;
+    color: #cbd5e1;
+  }
+  table.clean-table th { color: var(--cyan); font-weight: 700; }
+
+  @media (max-width: 1024px) {
+    .pipeline { grid-template-columns: repeat(2, 1fr); }
+    .lifecycle-grid, .delegation-layout, .unload-layout, .trace-result, .cards-2col { grid-template-columns: 1fr; }
+    .mem-stage { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>☕ JVM 类的加载与卸载过程 — 交互式可视化</h1>
+  <p>从 .class 字节码加载、连接（验证/准备/解析）、初始化，到双亲委派与元空间 GC 卸载全流程拆解</p>
+</div>
+
+<div class="nav-tabs">
+  <button class="nav-tab active" data-tab="lifecycle">1. 类生命周期动画 (7阶段)</button>
+  <button class="nav-tab" data-tab="delegation">2. 双亲委派 & 沙箱安全</button>
+  <button class="nav-tab" data-tab="triggers">3. 初始化触发时机对比</button>
+  <button class="nav-tab" data-tab="unloading">4. 类卸载条件 & GC 实验</button>
+  <button class="nav-tab" data-tab="cheatsheet">5. 面试高频 & 元空间 OOM</button>
+</div>
+
+<div class="container">
+
+  <!-- ==================== TAB 1: LIFECYCLE ==================== -->
+  <section id="tab-lifecycle" class="tab-section active">
+    <div class="toolbar">
+      <button class="btn btn-secondary" id="prevStepBtn">⬅ 上一步</button>
+      <button class="btn" id="nextStepBtn">下一步 ➡</button>
+      <button class="btn btn-cyan" id="autoPlayBtn">▶ 自动演示全流程</button>
+      <button class="btn btn-secondary" id="resetLifecycleBtn">↺ 重置</button>
+      <span style="color: var(--text-dim); font-size: 0.86rem; margin-left: auto;">点击任意阶段卡片可直接跳转</span>
+    </div>
+
+    <div class="linking-group">
+      <span>📌 阶段 ①~⑤ 统称 <strong>类加载过程</strong>（其中 ②③④ 合称 <strong>连接 Linking</strong>）</span>
+      <span>•</span>
+      <span>💡 <strong>解析(④)</strong> 有时可在初始化(⑤)之后才开始（支持动态绑定/多态）</span>
+    </div>
+
+    <div class="pipeline" id="pipelineBar">
+      <div class="stage-box active" data-step="0">
+        <div class="stage-num">阶段 ①</div>
+        <div class="stage-name">加载</div>
+        <div class="stage-en">Loading</div>
+        <span class="stage-tag">读字节流</span>
+      </div>
+      <div class="stage-box" data-step="1">
+        <div class="stage-num">阶段 ②</div>
+        <div class="stage-name">验证</div>
+        <div class="stage-en">Verification</div>
+        <span class="stage-tag">连接·安全检查</span>
+      </div>
+      <div class="stage-box" data-step="2">
+        <div class="stage-num">阶段 ③</div>
+        <div class="stage-name">准备</div>
+        <div class="stage-en">Preparation</div>
+        <span class="stage-tag">连接·赋零值</span>
+      </div>
+      <div class="stage-box" data-step="3">
+        <div class="stage-num">阶段 ④</div>
+        <div class="stage-name">解析</div>
+        <div class="stage-en">Resolution</div>
+        <span class="stage-tag">连接·符号→直接</span>
+      </div>
+      <div class="stage-box" data-step="4">
+        <div class="stage-num">阶段 ⑤</div>
+        <div class="stage-name">初始化</div>
+        <div class="stage-en">Initialization</div>
+        <span class="stage-tag">执行 &lt;clinit&gt;</span>
+      </div>
+      <div class="stage-box" data-step="5">
+        <div class="stage-num">阶段 ⑥</div>
+        <div class="stage-name">使用</div>
+        <div class="stage-en">Using</div>
+        <span class="stage-tag">new / 调用</span>
+      </div>
+      <div class="stage-box unloading" data-step="6">
+        <div class="stage-num">阶段 ⑦</div>
+        <div class="stage-name">卸载</div>
+        <div class="stage-en">Unloading</div>
+        <span class="stage-tag">Full GC 回收</span>
+      </div>
+    </div>
+
+    <div class="lifecycle-grid">
+      <!-- Left: Explanation & Code -->
+      <div class="card">
+        <div class="section-title" id="stepTitle">阶段 ①：加载 (Loading)</div>
+        <p id="stepSummary" style="color: #cbd5e1; font-size: 0.94rem;"></p>
+        <ul class="detail-list" id="stepDetails"></ul>
+        <div class="code-box" id="lifecycleCode"></div>
+      </div>
+
+      <!-- Right: Live JVM Memory Regions -->
+      <div class="card">
+        <div class="section-title">
+          🧠 JVM 内存实时状态变化
+          <span class="badge badge-blue" id="memBadge">JDK 8+ Metaspace + Heap</span>
+        </div>
+        <div class="mem-stage">
+          <div class="mem-zone" id="zoneDisk">
+            <h4>📁 磁盘 / 字节流 & 类加载器 <span class="badge badge-cyan">ClassLoader</span></h4>
+            <div id="memDisk"></div>
+          </div>
+          <div class="mem-zone" id="zoneMeta">
+            <h4>🏛️ 方法区 / 元空间 (本地内存) <span class="badge badge-blue">Metaspace</span></h4>
+            <div id="memMeta"></div>
+          </div>
+          <div class="mem-zone" id="zoneHeap">
+            <h4>📦 Java 堆 (对象 &amp; Class镜像) <span class="badge badge-green">Heap</span></h4>
+            <div id="memHeap"></div>
+          </div>
+          <div class="mem-zone" id="zoneStack">
+            <h4>🧵 虚拟机栈 &amp; 执行引擎 <span class="badge badge-orange">Stack / Engine</span></h4>
+            <div id="memStack"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 2: PARENT DELEGATION ==================== -->
+  <section id="tab-delegation" class="tab-section">
+    <div class="card" style="margin-bottom: 18px;">
+      <div class="section-title">🛡️ 双亲委派模型（Parent Delegation）与沙箱安全演示</div>
+      <p style="color: var(--text-dim); font-size: 0.9rem; margin-bottom: 14px;">
+        核心原则：<strong style="color: var(--cyan);">先向上委派给父加载器，父加载器无法完成时，子加载器才自己尝试加载</strong>（注意：父子关系是“组合”而非继承）。
+      </p>
+      <div class="toolbar" style="margin-bottom: 0;">
+        <button class="btn" onclick="runDelegation('java.lang.String')">测试 1：java.lang.String (核心类)</button>
+        <button class="btn btn-red" onclick="runDelegation('fake.java.lang.String')">测试 2：伪造 java.lang.String (沙箱拦截)</button>
+        <button class="btn btn-cyan" onclick="runDelegation('com.demo.OrderService')">测试 3：OrderService (应用类)</button>
+        <button class="btn btn-orange" onclick="runDelegation('plugin.HotPlugin')">测试 4：HotPlugin (自定义路径)</button>
+        <button class="btn btn-secondary" onclick="runDelegation('com.notfound.Ghost')">测试 5：不存在的类 (ClassNotFound)</button>
+      </div>
+    </div>
+
+    <div class="delegation-layout">
+      <div class="card">
+        <div class="section-title">🏗️ 类加载器层级结构</div>
+        <div class="loader-stack">
+          <div class="loader-node" id="node-bootstrap">
+            <div class="loader-header">
+              <span>1️⃣ Bootstrap ClassLoader（启动/根类加载器）</span>
+              <span class="badge badge-blue">C++ 实现 / getClassLoader()=null</span>
+            </div>
+            <div class="loader-scope">加载范围：<code>JAVA_HOME/jre/lib/rt.jar</code> 等核心类库（JDK9+ 为核心模块）</div>
+            <div class="loader-status" id="status-bootstrap"></div>
+          </div>
+          <div class="arrow-connector">⬆ 1. 向上委派 (parent.loadClass) &nbsp;&nbsp;|&nbsp;&nbsp; ⬇ 2. 找不到则向下回退 (findClass)</div>
+          <div class="loader-node" id="node-ext">
+            <div class="loader-header">
+              <span>2️⃣ Ext / Platform ClassLoader（扩展/平台类加载器）</span>
+              <span class="badge badge-cyan">Java 实现</span>
+            </div>
+            <div class="loader-scope">加载范围：<code>JAVA_HOME/jre/lib/ext/*.jar</code> 或平台标准扩展模块</div>
+            <div class="loader-status" id="status-ext"></div>
+          </div>
+          <div class="arrow-connector">⬆ 1. 向上委派 &nbsp;&nbsp;|&nbsp;&nbsp; ⬇ 2. 向下回退</div>
+          <div class="loader-node" id="node-app">
+            <div class="loader-header">
+              <span>3️⃣ AppClassLoader（应用程序/系统类加载器）</span>
+              <span class="badge badge-green">默认加载用户代码</span>
+            </div>
+            <div class="loader-scope">加载范围：<code>Classpath</code> 环境变量 / 项目业务代码 &amp; 第三方 Jar</div>
+            <div class="loader-status" id="status-app"></div>
+          </div>
+          <div class="arrow-connector">⬆ 1. 向上委派 &nbsp;&nbsp;|&nbsp;&nbsp; ⬇ 2. 向下回退</div>
+          <div class="loader-node" id="node-custom">
+            <div class="loader-header">
+              <span>4️⃣ CustomClassLoader（自定义类加载器）</span>
+              <span class="badge badge-orange">继承 ClassLoader 重写 findClass()</span>
+            </div>
+            <div class="loader-scope">加载范围：自定义目录、加密 class、热部署插件包（如本项目 <code>CustomClassLoader.java</code>）</div>
+            <div class="loader-status" id="status-custom"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">📜 委派与查找执行日志</div>
+        <div class="log-panel" id="delegationLog">
+          <div style="color: var(--text-dim);">👈 点击上方任意测试按钮，观察加载请求如何“先上后下”流转。</div>
+        </div>
+        <div style="margin-top: 14px; padding: 12px; background: var(--bg-panel); border-radius: 10px; font-size: 0.86rem;">
+          <strong style="color: var(--yellow);">🔥 为什么能防止核心类被篡改（沙箱安全）？</strong>
+          <p style="color: #cbd5e1; margin-top: 6px;">
+            就算你自己写一个包名类名完全一样的 <code>java.lang.String</code> 放在项目里，<code>AppClassLoader</code> 也会先把请求委派给顶层的 <code>Bootstrap</code>。<code>Bootstrap</code> 直接返回 JDK 自带的官方 <code>String.class</code>，你的伪造类根本没有机会被加载；而在自定义类加载器中强行加载 <code>java.*</code> 也会被 JVM 抛出 <code>SecurityException: Prohibited package name</code> 拦截。
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 3: INITIALIZATION TRIGGERS ==================== -->
+  <section id="tab-triggers" class="tab-section">
+    <div class="card" style="margin-bottom: 18px;">
+      <div class="section-title">⚡ 主动引用 vs 被动引用：什么时候才真正触发“初始化 (&lt;clinit&gt;)”？</div>
+      <p style="color: var(--text-dim); font-size: 0.9rem;">
+        JVM 规范严格规定了 <strong>有且仅有</strong> 主动引用时才必须立即对类进行“初始化”（执行 <code>static {}</code> 块）。点击下面 6 个经典面试场景对比效果：
+      </p>
+    </div>
+
+    <div class="scenario-grid" id="scenarioGrid"></div>
+
+    <div class="trace-result">
+      <div class="card">
+        <div class="section-title" id="triggerTitle">请选择一个场景</div>
+        <div id="triggerExplain" style="font-size: 0.92rem; color: #cbd5e1;"></div>
+        <div class="code-box" id="triggerCode"></div>
+      </div>
+      <div class="card">
+        <div class="section-title">📊 类加载状态与控制台输出</div>
+        <div id="triggerStatusCards" style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px;"></div>
+        <div style="font-size: 0.85rem; color: var(--text-dim); margin-bottom: 6px;">模拟控制台输出 (Console)：</div>
+        <div class="code-box" id="triggerConsole" style="min-height: 92px; color: var(--green);"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 4: CLASS UNLOADING ==================== -->
+  <section id="tab-unloading" class="tab-section">
+    <div class="card" style="margin-bottom: 18px;">
+      <div class="section-title">♻️ 类的卸载（Class Unloading）：苛刻的三重门</div>
+      <p style="color: #cbd5e1; font-size: 0.92rem;">
+        相比堆里的普通对象（朝生夕死），<strong>类本身极难被卸载</strong>。普通业务代码由 <code>AppClassLoader</code> 加载，而 <code>AppClassLoader</code> 一直存活到进程退出，所以业务类在运行期间通常<strong>不会被卸载</strong>。
+        只有由<strong>自定义 ClassLoader</strong> 动态加载的类（如 JSP、OSGi、热部署、动态代理类），在同时满足右侧 <strong>3 个条件</strong> 并触发 <strong>Full GC / Metaspace GC</strong> 时才会被卸载。
+      </p>
+    </div>
+
+    <div class="unload-layout">
+      <!-- Interactive SVG GC Graph -->
+      <div class="card">
+        <div class="section-title">🕸️ 引用关系图（GC Roots 可达性分析）</div>
+        <div class="gc-svg-wrap">
+          <svg id="gcSvg" viewBox="0 0 640 380" width="100%" style="display:block;">
+            <defs>
+              <marker id="arrow-alive" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                <path d="M0,0 L8,4 L0,8 Z" fill="#facc15" />
+              </marker>
+              <marker id="arrow-meta" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                <path d="M0,0 L8,4 L0,8 Z" fill="#38bdf8" />
+              </marker>
+              <marker id="arrow-dead" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                <path d="M0,0 L8,4 L0,8 Z" fill="#475569" />
+              </marker>
+            </defs>
+
+            <!-- Region labels -->
+            <rect x="14" y="14" width="612" height="232" rx="12" fill="rgba(34,197,94,0.04)" stroke="#2d3748" stroke-dasharray="5,5"/>
+            <text x="26" y="34" fill="#22c55e" font-size="12" font-weight="bold">Java 堆 (Heap) &amp; 栈引用</text>
+
+            <rect x="14" y="262" width="612" height="104" rx="12" fill="rgba(56,189,248,0.05)" stroke="#2d3748" stroke-dasharray="5,5"/>
+            <text x="26" y="282" fill="#38bdf8" font-size="12" font-weight="bold">元空间 (Metaspace - 本地内存)</text>
+
+            <!-- GC Roots -->
+            <rect x="30" y="60" width="120" height="54" rx="10" fill="#1e293b" stroke="#22c55e" stroke-width="2"/>
+            <text x="90" y="84" fill="#e6edf3" font-size="13" font-weight="bold" text-anchor="middle">GC Roots</text>
+            <text x="90" y="102" fill="#8b949e" font-size="11" text-anchor="middle">栈帧 / 静态引用</text>
+
+            <!-- Lines from GC Roots -->
+            <!-- Line 1: GC Roots -> CustomClassLoader -->
+            <path id="edge-loader" d="M 150 78 L 245 78" stroke="#facc15" stroke-width="2.5" marker-end="url(#arrow-alive)"/>
+            <text id="lbl-loader" x="197" y="70" fill="#facc15" font-size="10" text-anchor="middle">loader 引用</text>
+
+            <!-- Line 2: GC Roots -> Class Obj -->
+            <path id="edge-class" d="M 135 114 Q 180 185 245 185" fill="none" stroke="#facc15" stroke-width="2.5" marker-end="url(#arrow-alive)"/>
+            <text id="lbl-class" x="172" y="176" fill="#facc15" font-size="10" text-anchor="middle">反射/缓存引用</text>
+
+            <!-- Line 3: GC Roots -> Instance -->
+            <path id="edge-inst" d="M 150 96 Q 320 135 450 185" fill="none" stroke="#facc15" stroke-width="2.5" marker-end="url(#arrow-alive)"/>
+            <text id="lbl-inst" x="345" y="132" fill="#facc15" font-size="10" text-anchor="middle">实例引用 obj</text>
+
+            <!-- CustomClassLoader Node -->
+            <g id="node-gc-loader">
+              <rect x="248" y="48" width="175" height="62" rx="10" fill="#1c2333" stroke="#fb923c" stroke-width="2"/>
+              <text x="335" y="74" fill="#fb923c" font-size="13" font-weight="bold" text-anchor="middle">CustomClassLoader</text>
+              <text x="335" y="94" fill="#8b949e" font-size="11" text-anchor="middle">持有 classes 集合</text>
+            </g>
+
+            <!-- Loader <-> Class bidirectional -->
+            <path id="edge-loader-class" d="M 335 110 L 335 152" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-meta)"/>
+
+            <!-- Plugin.class Node -->
+            <g id="node-gc-class">
+              <rect x="248" y="155" width="175" height="64" rx="10" fill="#1c2333" stroke="#00cec9" stroke-width="2"/>
+              <text x="335" y="182" fill="#00cec9" font-size="13" font-weight="bold" text-anchor="middle">Plugin.class 对象</text>
+              <text x="335" y="201" fill="#8b949e" font-size="11" text-anchor="middle">getClassLoader() 反向引用</text>
+            </g>
+
+            <!-- Instance Node -->
+            <g id="node-gc-inst">
+              <rect x="455" y="155" width="150" height="64" rx="10" fill="#1c2333" stroke="#a78bfa" stroke-width="2"/>
+              <text x="530" y="182" fill="#a78bfa" font-size="13" font-weight="bold" text-anchor="middle">Plugin 实例对象</text>
+              <text x="530" y="201" fill="#8b949e" font-size="11" text-anchor="middle">new Plugin()</text>
+            </g>
+
+            <!-- Instance -> Class / Metaspace -->
+            <path id="edge-inst-class" d="M 455 187 L 425 187" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-meta)"/>
+
+            <!-- Metaspace Node -->
+            <g id="node-gc-meta">
+              <rect x="210" y="290" width="290" height="58" rx="10" fill="#162136" stroke="#38bdf8" stroke-width="2"/>
+              <text x="355" y="315" fill="#38bdf8" font-size="13" font-weight="bold" text-anchor="middle">Plugin 类元数据 (InstanceKlass)</text>
+              <text x="355" y="334" fill="#8b949e" font-size="11" text-anchor="middle">方法字节码、运行时常量池、方法表、静态区</text>
+            </g>
+
+            <path id="edge-class-meta" d="M 335 219 L 335 288" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-meta)"/>
+          </svg>
+        </div>
+
+        <div style="margin-top: 12px;">
+          <div style="display:flex; justify-content:space-between; font-size:0.84rem;">
+            <span>Metaspace 类元数据占用</span>
+            <span id="metaUsageText" style="color: var(--orange); font-weight: 700;">已加载 Plugin 类 (占用元空间)</span>
+          </div>
+          <div class="meter-bar">
+            <div class="meter-fill" id="metaMeter" style="width: 68%;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Conditions Control Panel -->
+      <div class="card">
+        <div class="section-title">🎛️ 控制三个卸载必要条件</div>
+
+        <div class="cond-item blocked" id="cond1Box">
+          <div>
+            <strong>① 该类的所有实例已被回收</strong>
+            <div style="font-size: 0.8rem; color: var(--text-dim);">只要堆里还活着一个 <code>new Plugin()</code>，它就通过 Klass Pointer 死死拽着类元信息</div>
+          </div>
+          <button class="toggle-btn" onclick="toggleCond(1)" id="cond1Btn">断开实例引用</button>
+        </div>
+
+        <div class="cond-item blocked" id="cond2Box">
+          <div>
+            <strong>② 加载该类的 ClassLoader 已被回收</strong>
+            <div style="font-size: 0.8rem; color: var(--text-dim);">ClassLoader 内部维护着已加载类列表，二者相互引用；Loader 不死，类就卸不掉</div>
+          </div>
+          <button class="toggle-btn" onclick="toggleCond(2)" id="cond2Btn">置空 loader 引用</button>
+        </div>
+
+        <div class="cond-item blocked" id="cond3Box">
+          <div>
+            <strong>③ java.lang.Class 对象无任何引用</strong>
+            <div style="font-size: 0.8rem; color: var(--text-dim);">不能有缓存的 <code>Class&lt;?&gt;</code> 变量或 ThreadLocal / 反射缓存持有它</div>
+          </div>
+          <button class="toggle-btn" onclick="toggleCond(3)" id="cond3Btn">释放 Class 引用</button>
+        </div>
+
+        <div class="toolbar" style="margin-top: 14px; margin-bottom: 12px;">
+          <button class="btn btn-red" onclick="runFullGC()">🧹 触发 Full GC / 元空间 GC</button>
+          <button class="btn btn-green" onclick="satisfyAllConds()">⚡ 一键满足全部 3 个条件</button>
+          <button class="btn btn-secondary" onclick="resetUnloading()">↺ 重置状态</button>
+        </div>
+
+        <div id="gcResultBox" style="padding: 14px; border-radius: 10px; background: #0b0f16; border: 1px solid var(--border); font-size: 0.88rem; min-height: 112px;">
+          <span style="color: var(--text-dim);">点击「触发 Full GC」，测试当前条件下 JVM 能否成功卸载 <code>Plugin</code> 类。</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 5: CHEATSHEET ==================== -->
+  <section id="tab-cheatsheet" class="tab-section">
+    <div class="cards-2col">
+      <div class="card">
+        <div class="section-title">⚔️ Class.forName() vs ClassLoader.loadClass()</div>
+        <div class="table-wrap">
+        <table class="clean-table">
+          <thead>
+            <tr><th>对比项</th><th>Class.forName("X")</th><th>loader.loadClass("X")</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>默认执行阶段</td><td>加载 + 连接 + <strong>初始化 (&lt;clinit&gt;)</strong></td><td>仅执行 <strong>加载</strong>（不连接不初始化）</td></tr>
+            <tr><td>静态代码块</td><td>立即执行 <code>static {}</code></td><td>推迟到首次真正主动使用时执行</td></tr>
+            <tr><td>典型应用</td><td>JDBC 注册驱动：<code>Class.forName("com.mysql.cj.jdbc.Driver")</code></td><td>Spring IOC 懒加载 Bean、自定义按需加载</td></tr>
+          </tbody>
+        </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">🏛️ 永久代 (PermGen) vs 元空间 (Metaspace)</div>
+        <div class="table-wrap">
+        <table class="clean-table">
+          <thead>
+            <tr><th>维度</th><th>JDK 7 及以前 (PermGen)</th><th>JDK 8+ (Metaspace)</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>内存位置</td><td>JVM 堆内连续区域，受 <code>-XX:MaxPermSize</code> 限制</td><td><strong>本地内存 (Native Memory)</strong>，受物理内存限制</td></tr>
+            <tr><td>字符串常量池 / 静态变量</td><td>在永久代中</td><td>JDK7/8 起已移入 <strong>Java 堆 (Heap)</strong>（静态字段值随 <code>Class</code> 对象存于堆；元空间仅存类元数据、运行时常量池结构与 <code>ConstantValue</code> 描述）</td></tr>
+            <tr><td>为什么要替换？</td><td colspan="2">PermGen 大小难估算，极易 OOM；元空间将类元信息生命周期与 ClassLoader 绑定，便于随 ClassLoader 整体回收。</td></tr>
+          </tbody>
+        </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">🚨 线上 Metaspace OOM 常见元凶</div>
+        <ul class="detail-list">
+          <li><strong>动态代理狂生成类</strong>：CGLib / ByteBuddy / Javassist 每次调用动态生成新代理类且未缓存复用，导致大量类不断涌入元空间。</li>
+          <li><strong>自定义 ClassLoader 内存泄漏</strong>：热部署 / 脚本引擎（Groovy/Nashorn）创建的 ClassLoader 被静态 Map、ThreadLocal 或未关闭的线程持有，导致整批类<strong>无法卸载</strong>。</li>
+          <li><strong>未设置上限或初始值过小</strong>：<code>-XX:MetaspaceSize</code> 默认仅约 21MB，频繁扩容触发 Full GC；未设 <code>-XX:MaxMetaspaceSize</code> 可能吃光宿主机内存。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="section-title">🛠️ 类加载与卸载排查常用 JVM 参数</div>
+        <div class="code-box" style="margin-top: 4px; line-height: 1.75;"><span class="cm"># 1. 设置元空间初始阈值与硬上限（生产推荐显式配置）</span>
+-XX:MetaspaceSize=256m -XX:MaxMetaspaceSize=512m
+
+<span class="cm"># 2. JDK 8 观察类加载与类卸载日志</span>
+-XX:+TraceClassLoading -XX:+TraceClassUnloading
+
+<span class="cm"># 3. JDK 9+ 统一日志写法</span>
+-Xlog:class+load=info,class+unload=info
+
+<span class="cm"># 4. 统计各 ClassLoader 加载的类数量与元空间占用</span>
+jcmd &lt;pid&gt; GC.class_stats
+jstat -gcmetacapacity &lt;pid&gt; 1000</div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+// ==================== TAB SWITCHING ====================
+document.querySelectorAll('.nav-tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.nav-tab').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-section').forEach(s => s.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+  });
+});
+
+// ==================== TAB 1: LIFECYCLE DATA & ENGINE ====================
+const lifecycleSteps = [
+  {
+    title: '阶段 ①：加载 (Loading)',
+    summary: '通过类的全限定名找到 .class 二进制字节流，将字节码静态存储结构转化为元空间（方法区）的运行时数据结构，并在 Java 堆中生成代表该类的 java.lang.Class 对象。',
+    details: [
+      '<strong>字节流来源灵活</strong>：可以从本地 .class 文件、JAR 包、网络、动态代理（CGLib/JDK Proxy）甚至数据库中读取。',
+      '<strong>数组类例外</strong>：数组类本身不由类加载器创建，而是由 JVM 直接在内存中动态构造，但其元素类型仍由类加载器加载。',
+      '<strong>Class 对象入口</strong>：堆里的 <code>Demo.class</code> 对象充当程序访问元空间类元数据的“反射入口”。'
+    ],
+    hlLines: [1],
+    disk: ['<div class="mem-item highlight">📄 <strong>Demo.class</strong> (二进制字节流)<br>Magic: 0xCAFEBABE</div>',
+           '<div class="mem-item">🔧 由 <strong>AppClassLoader</strong> 读取并调用 <code>defineClass()</code></div>'],
+    meta: ['<div class="mem-item highlight">🏛️ <strong>InstanceKlass: Demo</strong><br>运行时常量池（含符号引用）、字段/方法元数据</div>'],
+    heap: ['<div class="mem-item highlight">🪞 <strong>java.lang.Class&lt;Demo&gt;</strong><br>Class 镜像对象已创建</div>'],
+    stack: ['<div class="mem-empty">尚未执行字节码，暂无调用栈帧</div>'],
+    glow: ['zoneDisk', 'zoneMeta', 'zoneHeap']
+  },
+  {
+    title: '阶段 ②：验证 (Verification) — 连接第 1 步',
+    summary: '确保加载进来的字节流符合《Java 虚拟机规范》的全部约束，不会危害虚拟机自身的安全（防止恶意篡改 .class 字节码）。',
+    details: [
+      '<strong>文件格式验证</strong>：是否以魔数 <code>0xCAFEBABE</code> 开头，主/次版本号是否在当前 JVM 接受范围内。',
+      '<strong>元数据验证</strong>：是否有父类（除 Object 外）、是否继承了 final 类、抽象方法是否全部实现。',
+      '<strong>字节码验证</strong>：最复杂！分析数据流和控制流，确保操作数栈不溢出、类型转换合法、跳转指令不跳出方法体。',
+      '<strong>符号引用验证</strong>：为下一阶段“解析”做准备，检查引用的类、字段、方法是否存在且可访问（如 private 校验）。'
+    ],
+    hlLines: [1],
+    disk: ['<div class="mem-item">✅ 魔数 <code>0xCAFEBABE</code> 校验通过<br>✅ 字节码指令栈帧安全校验通过</div>'],
+    meta: ['<div class="mem-item highlight">🏛️ <strong>InstanceKlass: Demo</strong><br>状态标记：<code>VERIFIED</code></div>'],
+    heap: ['<div class="mem-item">🪞 <strong>Class&lt;Demo&gt;</strong></div>'],
+    stack: ['<div class="mem-empty">验证器（Bytecode Verifier）校验中…</div>'],
+    glow: ['zoneMeta']
+  },
+  {
+    title: '阶段 ③：准备 (Preparation) — 连接第 2 步',
+    summary: '正式为类的静态变量（static 变量）分配内存，并设置数据类型的“零值”（默认值）！注意：此时还没有执行任何 Java 赋值代码。',
+    details: [
+      '<strong>普通 static 变量赋零值</strong>：<code>public static int count = 10;</code> 在准备阶段后，<code>count</code> 的值是 <strong>0</strong>（不是 10！赋值为 10 要等到阶段 ⑤ 初始化）。',
+      '<strong>static final 常量例外</strong>：<code>public static final int MAX = 100;</code> 在编译期生成了 ConstantValue 属性，准备阶段会直接按该属性赋值为 <strong>100</strong>。',
+      '<strong>为什么元空间和堆里都有 MAX？</strong> 元空间保存的是字段元数据与 <code>ConstantValue = 100</code>「常量模板」；堆中 <code>Class&lt;Demo&gt;</code> 对象末尾保存的是准备阶段分配的「静态字段存储槽位」（供反射等读取，直接填入 100）。而其他类写 <code>Demo.MAX</code> 时，编译期会直接内联进调用方字节码常量池。',
+      '<strong>为什么静态变量在堆不在元空间？</strong> JDK 7 起 HotSpot 将静态变量从永久代移入 Java 堆（挂在 <code>Class</code> 镜像对象末尾），以便 GC 统一追踪静态字段引用并随类卸载一起回收（逻辑上仍属于“方法区”概念）。'
+    ],
+    hlLines: [2, 3],
+    disk: ['<div class="mem-item">📄 Demo.class 已读取完毕</div>'],
+    meta: ['<div class="mem-item">🏛️ <strong>InstanceKlass: Demo</strong><br>字段元数据 &amp; <code>ConstantValue</code> 模板：<code>MAX = 100</code></div>'],
+    heap: ['<div class="mem-item">🪞 <strong>Class&lt;Demo&gt; (java_mirror)</strong></div>',
+           '<div class="mem-item highlight">📊 静态字段存储槽位（准备阶段）：<br>• <code>count = 0</code> ⚠️(零值，非10)<br>• <code>MAX = 100</code> ✅(按 ConstantValue 直填，供反射读取)</div>'],
+    stack: ['<div class="mem-empty">尚未执行 &lt;clinit&gt;()</div>'],
+    glow: ['zoneHeap']
+  },
+  {
+    title: '阶段 ④：解析 (Resolution) — 连接第 3 步',
+    summary: '虚拟机将常量池内的“符号引用”替换为“直接引用”的过程。',
+    details: [
+      '<strong>什么是符号引用？</strong> Class 文件中用一组字符串字面量描述目标（如 <code>java/io/PrintStream.println:(I)V</code>），它与内存布局无关。',
+      '<strong>什么是直接引用？</strong> 可以直接指向目标的<strong>内存指针</strong>、相对偏移量或句柄，目标此时必定已在内存中存在。',
+      '<strong>解析时机</strong>：JVM 规范未严格要求解析必须在初始化前完成；为了支持动态绑定（多态），部分解析可延迟到真正执行指令时（Invokedynamic 等）。'
+    ],
+    hlLines: [5],
+    disk: ['<div class="mem-item">📄 Demo.class</div>'],
+    meta: ['<div class="mem-item highlight">🏛️ <strong>运行时常量池解析：</strong><br><code>"java/io/PrintStream.println"</code><br>⬇ 替换为<br><code>0x00007ff8a4120</code> (直接内存地址)</div>'],
+    heap: ['<div class="mem-item">🪞 <strong>Class&lt;Demo&gt;</strong> (count = 0, MAX = 100)</div>'],
+    stack: ['<div class="mem-empty">常量池指针已绑定完毕</div>'],
+    glow: ['zoneMeta']
+  },
+  {
+    title: '阶段 ⑤：初始化 (Initialization)',
+    summary: '真正开始执行类中编写的 Java 代码！编译器自动收集所有“类变量赋值语句”和“static{} 静态代码块”，合并生成 <clinit>() 方法并执行。',
+    details: [
+      '<strong>父优先原则</strong>：JVM 保证子类的 <code>&lt;clinit&gt;()</code> 执行之前，父类的 <code>&lt;clinit&gt;()</code> 已经执行完毕。',
+      '<strong>按顺序执行</strong>：静态赋值语句和 <code>static {}</code> 块按在源码中出现的先后顺序执行。',
+      '<strong>天然线程安全</strong>：JVM 会保证一个类的 <code>&lt;clinit&gt;()</code> 在多线程环境下被正确地加锁同步（只会被一个线程执行一次，单例模式静态内部类正是利用此特性！）。'
+    ],
+    hlLines: [2, 4, 5, 6],
+    disk: ['<div class="mem-item">📄 Demo.class</div>'],
+    meta: ['<div class="mem-item">🏛️ <strong>InstanceKlass: Demo</strong><br>状态标记：<code>INITIALIZED</code></div>'],
+    heap: ['<div class="mem-item">🪞 <strong>Class&lt;Demo&gt;</strong></div>',
+           '<div class="mem-item highlight">📊 静态变量更新：<br>• <code>count = 10</code> ✅(正式赋值)<br>• <code>MAX = 100</code></div>'],
+    stack: ['<div class="mem-item highlight">⚙️ 执行线程栈：<code>&lt;clinit&gt;()</code><br>打印输出：<code>"Demo static init, count=10"</code></div>'],
+    glow: ['zoneHeap', 'zoneStack']
+  },
+  {
+    title: '阶段 ⑥：使用 (Using)',
+    summary: '类已完成初始化，程序可以自由实例化对象（new Demo()）、访问静态成员或通过反射调用。实例对象通过对象头中的 Klass Pointer 关联回元空间。',
+    details: [
+      '<strong>实例化分配在堆</strong>：<code>new Demo()</code> 在 Java 堆中分配实例内存，并执行实例构造器 <code>&lt;init&gt;()</code>。',
+      '<strong>对象头类型指针</strong>：每个实例对象的 Mark Word 旁都有一个 <strong>Klass Pointer</strong>，直接指向元空间的 <code>InstanceKlass</code>，调用方法时据此查虚方法表。',
+      '<strong>强引用保护</strong>：只要堆里还存在存活的实例、或栈帧引用着对象/Class，该类就绝对不会被卸载。'
+    ],
+    hlLines: [8, 9, 10],
+    disk: ['<div class="mem-item">🔧 AppClassLoader 持续持有 <code>Demo.class</code> 引用</div>'],
+    meta: ['<div class="mem-item">🏛️ <strong>InstanceKlass: Demo</strong><br>被实例对象头 Klass Pointer 指向</div>'],
+    heap: ['<div class="mem-item">🪞 <strong>Class&lt;Demo&gt;</strong> (count = 10)</div>',
+           '<div class="mem-item highlight">📦 <strong>Demo 实例 @0x7f1a</strong><br>对象头 KlassPtr → Metaspace</div>'],
+    stack: ['<div class="mem-item highlight">🧵 <code>main()</code> 栈帧：<br>局部变量 <code>d</code> → 堆中 <code>@0x7f1a</code></div>'],
+    glow: ['zoneHeap', 'zoneStack']
+  },
+  {
+    title: '阶段 ⑦：卸载 (Unloading)',
+    summary: '当类不再被任何对象、反射引用、且加载它的自定义 ClassLoader 也已经被回收时，Full GC / 元空间 GC 会销毁该类的 Class 对象并释放元空间内存。',
+    details: [
+      '<strong>条件 1</strong>：该类的所有实例都已经被 GC 回收（堆中无任何该类及子类实例）。',
+      '<strong>条件 2</strong>：加载该类的 <code>ClassLoader</code> 已经被 GC 回收（注：App/Ext/Bootstrap 加载的类极难卸载）。',
+      '<strong>条件 3</strong>：该类对应的 <code>java.lang.Class</code> 对象没有任何引用，无法通过反射再访问。',
+      '<strong>最终结果</strong>：释放元空间中 <code>InstanceKlass</code>、字节码、方法区常量池所占用的本地内存。'
+    ],
+    hlLines: [],
+    disk: ['<div class="mem-item gc-out">🗑️ 自定义 ClassLoader 已变为不可达并被回收</div>'],
+    meta: ['<div class="mem-item gc-out">♻️ <strong>InstanceKlass: Demo 已卸载</strong><br>元空间本地内存已释放！</div>'],
+    heap: ['<div class="mem-item gc-out">🗑️ <code>Class&lt;Demo&gt;</code> &amp; 所有实例已回收</div>'],
+    stack: ['<div class="mem-item">🧹 Full GC / 元空间 GC 执行完成</div>'],
+    glow: [],
+    warn: ['zoneMeta', 'zoneHeap']
+  }
+];
+
+const demoCodeLines = [
+  '<span class="kw">public class</span> <span class="tp">Demo</span> {',
+  '    <span class="kw">public static int</span> count = <span class="num">10</span>;          <span class="cm">// 准备阶段=0，初始化阶段=10</span>',
+  '    <span class="kw">public static final int</span> MAX = <span class="num">100</span>;   <span class="cm">// 编译期常量：准备阶段直接=100</span>',
+  '    <span class="kw">static</span> {',
+  '        System.out.println(<span class="str">"Demo static init, count="</span> + count);',
+  '    }',
+  '',
+  '    <span class="kw">public static void</span> main(String[] args) {',
+  '        <span class="tp">Demo</span> d = <span class="kw">new</span> <span class="tp">Demo</span>();             <span class="cm">// 实例化并关联 Klass Pointer</span>',
+  '    }',
+  '}'
+];
+
+let currentStep = 0;
+let autoTimer = null;
+
+function renderLifecycle() {
+  const s = lifecycleSteps[currentStep];
+  document.querySelectorAll('#pipelineBar .stage-box').forEach((el, idx) => {
+    el.classList.remove('active', 'done');
+    if (idx < currentStep) el.classList.add('done');
+    if (idx === currentStep) el.classList.add('active');
+  });
+
+  document.getElementById('stepTitle').textContent = s.title;
+  document.getElementById('stepSummary').textContent = s.summary;
+  document.getElementById('stepDetails').innerHTML = s.details.map(d => `<li>${d}</li>`).join('');
+
+  document.getElementById('lifecycleCode').innerHTML = demoCodeLines.map((line, i) => {
+    const ln = i + 1;
+    const isHl = s.hlLines.includes(ln);
+    return `<span class="code-line ${isHl ? 'hl' : ''}"><span style="color:#475569;user-select:none;">${String(ln).padStart(2,' ')} </span>${line}</span>`;
+  }).join('');
+
+  document.getElementById('memDisk').innerHTML = s.disk.join('');
+  document.getElementById('memMeta').innerHTML = s.meta.join('');
+  document.getElementById('memHeap').innerHTML = s.heap.join('');
+  document.getElementById('memStack').innerHTML = s.stack.join('');
+
+  ['zoneDisk', 'zoneMeta', 'zoneHeap', 'zoneStack'].forEach(z => {
+    const el = document.getElementById(z);
+    el.classList.remove('glow', 'warn');
+    if (s.glow && s.glow.includes(z)) el.classList.add('glow');
+    if (s.warn && s.warn.includes(z)) el.classList.add('warn');
+  });
+
+  document.getElementById('prevStepBtn').disabled = currentStep === 0;
+  document.getElementById('nextStepBtn').disabled = currentStep === lifecycleSteps.length - 1;
+}
+
+document.querySelectorAll('#pipelineBar .stage-box').forEach(el => {
+  el.addEventListener('click', () => {
+    stopAutoPlay();
+    currentStep = Number(el.dataset.step);
+    renderLifecycle();
+  });
+});
+
+document.getElementById('prevStepBtn').addEventListener('click', () => {
+  stopAutoPlay();
+  if (currentStep > 0) { currentStep--; renderLifecycle(); }
+});
+
+document.getElementById('nextStepBtn').addEventListener('click', () => {
+  stopAutoPlay();
+  if (currentStep < lifecycleSteps.length - 1) { currentStep++; renderLifecycle(); }
+});
+
+function stopAutoPlay() {
+  if (autoTimer) {
+    clearInterval(autoTimer);
+    autoTimer = null;
+    document.getElementById('autoPlayBtn').textContent = '▶ 自动演示全流程';
+  }
+}
+
+document.getElementById('autoPlayBtn').addEventListener('click', () => {
+  if (autoTimer) {
+    stopAutoPlay();
+    return;
+  }
+  if (currentStep === lifecycleSteps.length - 1) {
+    currentStep = 0;
+    renderLifecycle();
+  }
+  document.getElementById('autoPlayBtn').textContent = '⏸ 暂停演示';
+  autoTimer = setInterval(() => {
+    if (currentStep < lifecycleSteps.length - 1) {
+      currentStep++;
+      renderLifecycle();
+    } else {
+      stopAutoPlay();
+    }
+  }, 2400);
+});
+
+document.getElementById('resetLifecycleBtn').addEventListener('click', () => {
+  stopAutoPlay();
+  currentStep = 0;
+  renderLifecycle();
+});
+
+renderLifecycle();
+
+// ==================== TAB 2: PARENT DELEGATION ====================
+let delegTimers = [];
+function clearDelegationUI() {
+  delegTimers.forEach(t => clearTimeout(t));
+  delegTimers = [];
+  ['bootstrap', 'ext', 'app', 'custom'].forEach(id => {
+    const node = document.getElementById('node-' + id);
+    node.classList.remove('checking', 'found', 'miss', 'blocked');
+    document.getElementById('status-' + id).textContent = '';
+  });
+  document.getElementById('delegationLog').innerHTML = '';
+}
+
+function appendLog(html, cls = '') {
+  const box = document.getElementById('delegationLog');
+  const div = document.createElement('div');
+  div.className = 'log-entry ' + cls;
+  div.innerHTML = html;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+
+function setNodeState(id, cls, text) {
+  const node = document.getElementById('node-' + id);
+  node.classList.remove('checking', 'found', 'miss', 'blocked');
+  if (cls) node.classList.add(cls);
+  document.getElementById('status-' + id).textContent = text;
+}
+
+function runDelegation(className) {
+  clearDelegationUI();
+  const steps = [];
+
+  if (className === 'java.lang.String') {
+    steps.push(() => { setNodeState('custom', 'checking', '⬆ 收到请求，先查缓存未命中，委派给 AppClassLoader'); appendLog('[1] CustomClassLoader.loadClass("java.lang.String") -> 委派给 parent (App)', 'log-up'); });
+    steps.push(() => { setNodeState('custom', 'miss', '已向上委派'); setNodeState('app', 'checking', '⬆ 不自己加载，继续委派给 ExtClassLoader'); appendLog('[2] AppClassLoader.loadClass("java.lang.String") -> 委派给 parent (Ext)', 'log-up'); });
+    steps.push(() => { setNodeState('app', 'miss', '已向上委派'); setNodeState('ext', 'checking', '⬆ 不自己加载，继续委派给 Bootstrap'); appendLog('[3] ExtClassLoader.loadClass("java.lang.String") -> 委派给 Bootstrap', 'log-up'); });
+    steps.push(() => { setNodeState('ext', 'miss', '已向上委派'); setNodeState('bootstrap', 'found', '✅ 在 rt.jar 核心库中找到！直接由 Bootstrap 加载并返回'); appendLog('[4] Bootstrap ClassLoader 在 rt.jar 中命中并加载成功！', 'log-ok'); });
+  } else if (className === 'fake.java.lang.String') {
+    steps.push(() => { appendLog('⚠️ 场景：用户在自己项目中建了一个包名类名都叫 java.lang.String 的类', 'log-up'); setNodeState('app', 'checking', '⬆ 收到加载请求，首先向上委派给 Ext'); appendLog('[1] AppClassLoader -> 委派给 ExtClassLoader', 'log-up'); });
+    steps.push(() => { setNodeState('app', 'miss', '已向上委派'); setNodeState('ext', 'checking', '⬆ 继续向上委派给 Bootstrap'); appendLog('[2] ExtClassLoader -> 委派给 Bootstrap', 'log-up'); });
+    steps.push(() => { setNodeState('ext', 'miss', '已向上委派'); setNodeState('bootstrap', 'found', '✅ 命中 JDK 官方 java.lang.String，直接返回官方类！'); appendLog('[3] Bootstrap 加载官方 String 成功，用户伪造类被彻底无视！', 'log-ok'); });
+    steps.push(() => { setNodeState('app', 'blocked', '🛡️ 若强行调用 defineClass("java.lang.String") → 触发 SecurityException 禁止定义 java.* 包！'); appendLog('[4] 沙箱保护机制：Prohibited package name: java.lang', 'log-err'); });
+  } else if (className === 'com.demo.OrderService') {
+    steps.push(() => { setNodeState('custom', 'checking', '⬆ 委派给 AppClassLoader'); appendLog('[1] CustomClassLoader -> 委派给 AppClassLoader', 'log-up'); });
+    steps.push(() => { setNodeState('custom', 'miss', '已向上委派'); setNodeState('app', 'checking', '⬆ 委派给 ExtClassLoader'); appendLog('[2] AppClassLoader -> 委派给 ExtClassLoader', 'log-up'); });
+    steps.push(() => { setNodeState('app', 'miss', '已向上委派'); setNodeState('ext', 'checking', '⬆ 委派给 Bootstrap'); appendLog('[3] ExtClassLoader -> 委派给 Bootstrap', 'log-up'); });
+    steps.push(() => { setNodeState('ext', 'miss', '已向上委派'); setNodeState('bootstrap', 'miss', '❌ rt.jar 中未找到，回退给子加载器'); appendLog('[4] Bootstrap 未找到 com.demo.OrderService，向下返回', 'log-down'); });
+    steps.push(() => { setNodeState('ext', 'miss', '❌ ext/*.jar 中未找到，回退给 App'); appendLog('[5] ExtClassLoader.findClass() 未找到，向下返回', 'log-down'); });
+    steps.push(() => { setNodeState('app', 'found', '✅ 在项目 Classpath 中找到！AppClassLoader 加载成功'); appendLog('[6] AppClassLoader.findClass() 命中并加载成功！', 'log-ok'); });
+  } else if (className === 'plugin.HotPlugin') {
+    steps.push(() => { setNodeState('custom', 'checking', '⬆ 委派给 App'); appendLog('[1] CustomClassLoader -> 委派给 AppClassLoader', 'log-up'); });
+    steps.push(() => { setNodeState('custom', 'miss', '等待父级'); setNodeState('app', 'checking', '⬆ 委派给 Ext'); appendLog('[2] AppClassLoader -> 委派给 ExtClassLoader', 'log-up'); });
+    steps.push(() => { setNodeState('app', 'miss', '等待父级'); setNodeState('ext', 'checking', '⬆ 委派给 Bootstrap'); appendLog('[3] ExtClassLoader -> 委派给 Bootstrap', 'log-up'); });
+    steps.push(() => { setNodeState('ext', 'miss', '等待父级'); setNodeState('bootstrap', 'miss', '❌ 未找到，回退'); appendLog('[4] Bootstrap 未找到', 'log-down'); });
+    steps.push(() => { setNodeState('ext', 'miss', '❌ 未找到，回退'); appendLog('[5] ExtClassLoader 未找到', 'log-down'); });
+    steps.push(() => { setNodeState('app', 'miss', '❌ Classpath 中未找到，回退给 Custom'); appendLog('[6] AppClassLoader 未找到（插件不在主项目 Classpath）', 'log-down'); });
+    steps.push(() => { setNodeState('custom', 'found', '✅ CustomClassLoader.findClass() 读取自定义目录插件包加载成功！'); appendLog('[7] CustomClassLoader 调用 defineClass() 完成插件加载！', 'log-ok'); });
+  } else {
+    steps.push(() => { setNodeState('custom', 'checking', '⬆ 一路向上委派至顶层…'); appendLog('[1] Custom -> App -> Ext -> Bootstrap 全部向上委派', 'log-up'); });
+    steps.push(() => { setNodeState('bootstrap', 'miss', '❌ 未找到'); setNodeState('ext', 'miss', '❌ 未找到'); setNodeState('app', 'miss', '❌ 未找到'); appendLog('[2] Bootstrap / Ext / App 依次 findClass() 均未找到', 'log-down'); });
+    steps.push(() => { setNodeState('custom', 'blocked', '❌ 依然未找到，抛出 java.lang.ClassNotFoundException'); appendLog('[3] 抛出异常：java.lang.ClassNotFoundException: ' + className, 'log-err'); });
+  }
+
+  steps.forEach((fn, idx) => {
+    delegTimers.push(setTimeout(fn, idx * 620));
+  });
+}
+
+// ==================== TAB 3: INITIALIZATION TRIGGERS ====================
+const triggerScenarios = [
+  {
+    id: 'new',
+    badge: '✅ 主动引用',
+    badgeCls: 'badge-green',
+    title: '1. new 创建实例 / 继承父类',
+    snippet: 'new SubClass();',
+    explain: '通过 new 创建子类对象属于<strong>主动引用</strong>。初始化子类前，JVM 必须先确保父类已完成初始化（父静块先于子静块）。',
+    code: `class Parent {
+    static { System.out.println("Parent init!"); }
+}
+class Sub extends Parent {
+    static { System.out.println("Sub init!"); }
+}
+// 执行：
+new Sub();`,
+    statuses: [
+      { cls: 'Parent', state: '加载 ✅ → 连接 ✅ → 初始化 ✅', ok: true },
+      { cls: 'Sub', state: '加载 ✅ → 连接 ✅ → 初始化 ✅', ok: true }
+    ],
+    console: 'Parent init!\nSub init!'
+  },
+  {
+    id: 'sub_parent_field',
+    badge: '❌ 被动引用',
+    badgeCls: 'badge-orange',
+    title: '2. 通过子类引用父类的静态字段',
+    snippet: 'System.out.println(Sub.value);',
+    explain: '对于静态字段，<strong>只有直接定义这个字段的类才会被初始化</strong>！因此通过 <code>Sub.value</code> 访问父类字段时，只触发 <code>Parent</code> 初始化，<strong>不会触发 <code>Sub</code> 初始化</strong>（但 Sub 可能已被加载）。',
+    code: `class Parent {
+    static int value = 123;
+    static { System.out.println("Parent init!"); }
+}
+class Sub extends Parent {
+    static { System.out.println("Sub init!"); }
+}
+// 执行：
+System.out.println(Sub.value);`,
+    statuses: [
+      { cls: 'Parent', state: '加载 ✅ → 连接 ✅ → 初始化 ✅（直接定义者）', ok: true },
+      { cls: 'Sub', state: '未初始化 ❌（仅被动引用）', ok: false }
+    ],
+    console: 'Parent init!\n123'
+  },
+  {
+    id: 'array',
+    badge: '❌ 被动引用',
+    badgeCls: 'badge-orange',
+    title: '3. 通过数组定义来引用类',
+    snippet: 'Parent[] arr = new Parent[10];',
+    explain: '并不会触发 <code>Parent</code> 的初始化！JVM 实际上由字节码指令 <code>anewarray</code> 自动生成了一个代表一维数组的虚拟类 <code>[LParent;</code>，它不执行 <code>Parent</code> 的 <code>&lt;clinit&gt;()</code>。',
+    code: `class Parent {
+    static { System.out.println("Parent init!"); }
+}
+// 执行：
+Parent[] arr = new Parent[10];`,
+    statuses: [
+      { cls: 'Parent', state: '未初始化 ❌', ok: false },
+      { cls: '[LParent; (数组类)', state: '由 JVM 直接创建于内存中 ✅', ok: true }
+    ],
+    console: '(无任何输出！Parent 未初始化)'
+  },
+  {
+    id: 'final_const',
+    badge: '❌ 被动引用',
+    badgeCls: 'badge-orange',
+    title: '4. 引用编译期常量 (static final)',
+    snippet: 'System.out.println(ConstClass.HELLO);',
+    explain: '<strong>编译期常量传播优化</strong>：在编译阶段，<code>"hello world"</code> 就已经被直接写进了调用方类的常量池里，运行时和 <code>ConstClass</code> 毫无关系（甚至删掉 ConstClass.class 都能跑！）。',
+    code: `class ConstClass {
+    static final String HELLO = "hello world";
+    static { System.out.println("ConstClass init!"); }
+}
+// 执行：
+System.out.println(ConstClass.HELLO);`,
+    statuses: [
+      { cls: 'ConstClass', state: '甚至无需加载 ❌（常量已内联到调用方）', ok: false }
+    ],
+    console: 'hello world'
+  },
+  {
+    id: 'forName',
+    badge: '✅ 主动引用',
+    badgeCls: 'badge-green',
+    title: '5. Class.forName("...") 反射加载',
+    snippet: 'Class.forName("com.mysql.cj.jdbc.Driver");',
+    explain: '<code>Class.forName(name)</code> 默认参数 <code>initialize = true</code>，会强制执行<strong>加载 + 连接 + 初始化</strong>（JDBC 驱动就是靠静态代码块向 DriverManager 注册自己的）。',
+    code: `// 默认 initialize = true
+Class.forName("com.mysql.cj.jdbc.Driver");`,
+    statuses: [
+      { cls: 'Driver', state: '加载 ✅ → 连接 ✅ → 初始化 ✅（执行注册逻辑）', ok: true }
+    ],
+    console: 'Driver static {} executed -> DriverManager registered!'
+  },
+  {
+    id: 'loadClass',
+    badge: '❌ 仅加载',
+    badgeCls: 'badge-orange',
+    title: '6. ClassLoader.loadClass("...")',
+    snippet: 'loader.loadClass("Demo");',
+    explain: '<code>ClassLoader.loadClass(name)</code> 默认传参 <code>resolve = false</code>，<strong>只做阶段 ① 加载</strong>，不执行连接与初始化！Spring 延迟加载（Lazy Init）就利用了这个特点。',
+    code: `ClassLoader loader = ClassLoader.getSystemClassLoader();
+Class<?> clazz = loader.loadClass("Demo"); // 仅加载，不触发 <clinit>`,
+    statuses: [
+      { cls: 'Demo', state: '仅加载 ✅ → 未连接 ❌ → 未初始化 ❌', ok: false }
+    ],
+    console: '(无 static {} 输出，直到真正 new 或反射调用时才初始化)'
+  }
+];
+
+function renderTriggerScenarios() {
+  const grid = document.getElementById('scenarioGrid');
+  grid.innerHTML = triggerScenarios.map((sc, i) => `
+    <div class="scenario-card ${i === 0 ? 'active' : ''}" data-idx="${i}">
+      <span class="badge ${sc.badgeCls}">${sc.badge}</span>
+      <h4 style="margin-top:8px;">${sc.title}</h4>
+      <code>${sc.snippet}</code>
+    </div>
+  `).join('');
+
+  grid.querySelectorAll('.scenario-card').forEach(card => {
+    card.addEventListener('click', () => {
+      grid.querySelectorAll('.scenario-card').forEach(c => c.classList.remove('active'));
+      card.classList.add('active');
+      selectTrigger(Number(card.dataset.idx));
+    });
+  });
+  selectTrigger(0);
+}
+
+function selectTrigger(idx) {
+  const sc = triggerScenarios[idx];
+  document.getElementById('triggerTitle').innerHTML = `${sc.title} <span class="badge ${sc.badgeCls}">${sc.badge}</span>`;
+  document.getElementById('triggerExplain').innerHTML = sc.explain;
+  document.getElementById('triggerCode').textContent = sc.code;
+  document.getElementById('triggerStatusCards').innerHTML = sc.statuses.map(st => `
+    <div style="padding:10px 12px;border-radius:8px;background:var(--bg-panel);border:1px solid ${st.ok ? 'rgba(34,197,94,0.5)' : 'rgba(251,146,60,0.45)'};display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:0.86rem;">
+      <strong>${st.cls}</strong>
+      <span style="color:${st.ok ? 'var(--green)' : 'var(--orange)'};font-weight:600;">${st.state}</span>
+    </div>
+  `).join('');
+  document.getElementById('triggerConsole').textContent = sc.console;
+}
+
+renderTriggerScenarios();
+
+// ==================== TAB 4: CLASS UNLOADING ====================
+const unloadConds = { 1: false, 2: false, 3: false };
+let unloadedDone = false;
+
+function toggleCond(id) {
+  unloadedDone = false;
+  unloadConds[id] = !unloadConds[id];
+  updateUnloadUI();
+}
+
+function satisfyAllConds() {
+  unloadedDone = false;
+  unloadConds[1] = true;
+  unloadConds[2] = true;
+  unloadConds[3] = true;
+  updateUnloadUI();
+}
+
+function resetUnloading() {
+  unloadedDone = false;
+  unloadConds[1] = false;
+  unloadConds[2] = false;
+  unloadConds[3] = false;
+  document.getElementById('gcResultBox').innerHTML =
+    '<span style="color: var(--text-dim);">点击「触发 Full GC」，测试当前条件下 JVM 能否成功卸载 <code>Plugin</code> 类。</span>';
+  updateUnloadUI();
+}
+
+function setEdgeState(edgeId, lblId, alive) {
+  const edge = document.getElementById(edgeId);
+  const lbl = document.getElementById(lblId);
+  if (alive) {
+    edge.setAttribute('stroke', '#facc15');
+    edge.setAttribute('stroke-dasharray', '');
+    edge.setAttribute('marker-end', 'url(#arrow-alive)');
+    lbl.setAttribute('fill', '#facc15');
+  } else {
+    edge.setAttribute('stroke', '#475569');
+    edge.setAttribute('stroke-dasharray', '5,5');
+    edge.setAttribute('marker-end', 'url(#arrow-dead)');
+    lbl.setAttribute('fill', '#64748b');
+  }
+}
+
+function updateUnloadUI() {
+  // Cond 1: Instance
+  const c1 = unloadConds[1];
+  document.getElementById('cond1Box').className = 'cond-item ' + (c1 ? 'satisfied' : 'blocked');
+  document.getElementById('cond1Btn').textContent = c1 ? '✅ 已断开 (恢复)' : '断开实例引用';
+  setEdgeState('edge-inst', 'lbl-inst', !c1);
+
+  // Cond 2: ClassLoader
+  const c2 = unloadConds[2];
+  document.getElementById('cond2Box').className = 'cond-item ' + (c2 ? 'satisfied' : 'blocked');
+  document.getElementById('cond2Btn').textContent = c2 ? '✅ 已置空 (恢复)' : '置空 loader 引用';
+  setEdgeState('edge-loader', 'lbl-loader', !c2);
+
+  // Cond 3: Class obj
+  const c3 = unloadConds[3];
+  document.getElementById('cond3Box').className = 'cond-item ' + (c3 ? 'satisfied' : 'blocked');
+  document.getElementById('cond3Btn').textContent = c3 ? '✅ 已释放 (恢复)' : '释放 Class 引用';
+  setEdgeState('edge-class', 'lbl-class', !c3);
+
+  // Visual opacity when swept
+  ['node-gc-inst', 'node-gc-loader', 'node-gc-class', 'node-gc-meta'].forEach(id => {
+    document.getElementById(id).style.opacity = unloadedDone ? '0.22' : '1';
+  });
+
+  if (unloadedDone) {
+    document.getElementById('metaMeter').style.width = '18%';
+    document.getElementById('metaMeter').style.background = 'linear-gradient(90deg, #22c55e, #00cec9)';
+    document.getElementById('metaUsageText').textContent = '已卸载 Plugin 类！Metaspace 内存已回收';
+    document.getElementById('metaUsageText').style.color = 'var(--green)';
+  } else {
+    document.getElementById('metaMeter').style.width = '68%';
+    document.getElementById('metaMeter').style.background = 'linear-gradient(90deg, var(--blue), var(--orange))';
+    document.getElementById('metaUsageText').textContent = '已加载 Plugin 类 (占用元空间)';
+    document.getElementById('metaUsageText').style.color = 'var(--orange)';
+  }
+}
+
+function runFullGC() {
+  const blockers = [];
+  if (!unloadConds[1]) blockers.push('❌ <strong>条件 ① 未满足</strong>：堆中还有存活的 <code>Plugin 实例</code>，通过对象头直接连接 Metaspace，Class 和 ClassLoader 均不可回收。');
+  if (!unloadConds[2]) blockers.push('❌ <strong>条件 ② 未满足</strong>：GC Roots 仍强引用着 <code>CustomClassLoader</code>，而 ClassLoader 内部集合持有所有已加载的 Class，导致类无法卸载！（这也是热部署泄漏最常见原因）');
+  if (!unloadConds[3]) blockers.push('❌ <strong>条件 ③ 未满足</strong>：<code>Plugin.class</code> 对象仍被反射缓存 / 静态变量引用，而每个 <code>Class</code> 对象又持有 <code>getClassLoader()</code> 反向指针，会连带把 ClassLoader 也拖住无法回收！');
+
+  const box = document.getElementById('gcResultBox');
+  if (blockers.length > 0) {
+    unloadedDone = false;
+    updateUnloadUI();
+    box.innerHTML = `<div style="color:var(--red);font-weight:700;margin-bottom:8px;">⚠️ Full GC 触发完成 — 卸载失败！以下引用链阻止了回收：</div>` +
+      blockers.map(b => `<div style="margin-bottom:6px;color:#e2e8f0;">${b}</div>`).join('');
+  } else {
+    unloadedDone = true;
+    updateUnloadUI();
+    box.innerHTML = `
+      <div style="color:var(--green);font-weight:700;margin-bottom:6px;">✅ Full GC 触发完成 — 类卸载成功！</div>
+      <div style="color:#cbd5e1;">
+        三条 GC Roots 引用链全部断开，<code>Plugin 实例</code>、<code>Plugin.class</code> 和 <code>CustomClassLoader</code> 成为孤岛被垃圾收集器回收，元空间中 <code>InstanceKlass: Plugin</code> 元数据随之释放！
+      </div>
+    `;
+  }
+}
+
+updateUnloadUI();
+</script>
+</body>
+</html>
